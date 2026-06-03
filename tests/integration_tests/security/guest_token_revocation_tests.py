@@ -86,7 +86,11 @@ class TestGuestTokenRevocation(SupersetTestCase):
             return security_manager.get_guest_user_from_request(request)
 
     def test_token_issued_before_revocation_is_rejected(self) -> None:
-        base = int(time.time())
+        # Anchor ``base`` in the past so every minted ``iat`` (including the
+        # post-revocation token at ``base + 20``) stays at or before the real
+        # clock; otherwise PyJWT rejects a future ``iat`` with
+        # ``ImmatureSignatureError`` during decode.
+        base = int(time.time()) - 60
         token = self._mint(iat=base)
 
         # Valid before any revocation.
@@ -150,7 +154,9 @@ class TestGuestTokenRevocation(SupersetTestCase):
     def test_legacy_dashboard_id_token_is_revoked(self) -> None:
         # Tokens carrying a dashboard id (rather than the embedded uuid) must
         # also be subject to per-dashboard revocation.
-        base = int(time.time())
+        # Anchor ``base`` in the past so the post-revocation token at
+        # ``base + 20`` is not a future ``iat`` (which PyJWT would reject).
+        base = int(time.time()) - 60
         token = self._mint_with_dashboard_id(iat=base)
         assert self._validate(token) is not None
 
