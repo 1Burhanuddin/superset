@@ -3599,22 +3599,41 @@ class SupersetSecurityManager(  # pylint: disable=too-many-public-methods
         that embedded dashboard's ``guest_token_revoked_before``.
 
         Revocation is per embedded dashboard, so revoking one embed does not
-        affect guest tokens for other dashboards. Tokens with no ``iat`` (none
-        are issued without one) are treated as not revoked.
+        affect guest tokens for other dashboards. Superset always issues guest
+        tokens with an ``iat`` claim, so a token that lacks one cannot be
+        positioned relative to a revocation instant; such tokens are treated as
+        revoked (fail closed) rather than silently bypassing the check.
         """
         # pylint: disable=import-outside-toplevel
         from datetime import timezone
 
         from superset.daos.dashboard import EmbeddedDashboardDAO
+        from superset.models.dashboard import Dashboard
 
         iat = token.get("iat")
         if iat is None:
-            return False
+            return True
         for resource in token.get("resources") or []:
             if resource.get("type") != GuestTokenResourceType.DASHBOARD.value:
                 continue
-            embedded = EmbeddedDashboardDAO.find_by_id(str(resource["id"]))
-            revoked_before = embedded.guest_token_revoked_before if embedded else None
+            resource_id = str(resource["id"])
+            # A resource id may be an embedded uuid or, for legacy tokens, a
+            # dashboard id/slug. Resolve both so revocation applies regardless of
+            # which form the token carries.
+            embedded = EmbeddedDashboardDAO.find_by_id(resource_id)
+            if embedded:
+                embedded_configs = [embedded]
+            else:
+                dashboard = Dashboard.get(resource_id)
+                embedded_configs = list(dashboard.embedded) if dashboard else []
+            revoked_before = next(
+                (
+                    config.guest_token_revoked_before
+                    for config in embedded_configs
+                    if config.guest_token_revoked_before is not None
+                ),
+                None,
+            )
             if revoked_before is None:
                 continue
             # The column is a naive UTC ``DateTime``; compare in UTC so the

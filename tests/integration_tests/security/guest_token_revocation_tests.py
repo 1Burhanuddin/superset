@@ -24,6 +24,7 @@ from flask import request
 
 from superset import db, security_manager
 from superset.daos.dashboard import EmbeddedDashboardDAO
+from superset.models.dashboard import Dashboard
 from superset.security.guest_token import (
     GuestTokenResources,
     GuestTokenResourceType,
@@ -50,6 +51,21 @@ class TestGuestTokenRevocation(SupersetTestCase):
             {
                 "type": GuestTokenResourceType.DASHBOARD,
                 "id": str(self.embedded.uuid),
+            }
+        ]
+        with patch.object(
+            security_manager, "_get_current_epoch_time", return_value=iat
+        ):
+            token = security_manager.create_guest_access_token({}, resources, [])
+        return token if isinstance(token, str) else token.decode()
+
+    def _mint_with_dashboard_id(self, iat: int) -> str:
+        # A legacy token whose resource id is the numeric dashboard id rather
+        # than the embedded uuid.
+        resources: GuestTokenResources = [
+            {
+                "type": GuestTokenResourceType.DASHBOARD,
+                "id": str(self.dash.id),
             }
         ]
         with patch.object(
@@ -124,3 +140,49 @@ class TestGuestTokenRevocation(SupersetTestCase):
         )
         # Not revoked (no embedded config / no revoked_before for that id).
         assert self._validate(other_token) is not None
+
+    def test_legacy_dashboard_id_token_is_revoked(self) -> None:
+        # Tokens carrying a dashboard id (rather than the embedded uuid) must
+        # also be subject to per-dashboard revocation.
+        base = int(time.time())
+        token = self._mint_with_dashboard_id(iat=base)
+        assert self._validate(token) is not None
+
+        self.embedded.guest_token_revoked_before = datetime.fromtimestamp(
+            base + 10, timezone.utc
+        ).replace(tzinfo=None)
+        db.session.commit()
+        assert self._validate(token) is None
+
+        # A dashboard-id token issued after the revocation instant is accepted.
+        assert self._validate(self._mint_with_dashboard_id(iat=base + 20)) is not None
+
+    def test_token_without_iat_is_treated_as_revoked(self) -> None:
+        # A signed token that omits ``iat`` cannot be positioned against a
+        # revocation instant, so it must fail closed.
+        resources: GuestTokenResources = [
+            {
+                "type": GuestTokenResourceType.DASHBOARD,
+                "id": str(self.embedded.uuid),
+            }
+        ]
+        raw_token = security_manager.create_guest_access_token({}, resources, [])
+        token = raw_token if isinstance(raw_token, str) else raw_token.decode()
+        decoded = security_manager.parse_jwt_guest_token(token)
+        assert security_manager._guest_token_is_revoked(  # noqa: SLF001
+            {k: v for k, v in decoded.items() if k != "iat"}
+        )
+
+    def test_revoke_endpoint_no_embedded_config_is_noop_200(self) -> None:
+        # Revoking a dashboard that has no embedded config is an idempotent
+        # no-op, mirroring delete_embedded, rather than a 404.
+        dash = Dashboard(dashboard_title="no-embed", slug="no-embed-revoke")
+        db.session.add(dash)
+        db.session.commit()
+        try:
+            self.login(username="admin")
+            response = self.client.post(f"/api/v1/dashboard/{dash.id}/embedded/revoke")
+            assert response.status_code == 200
+        finally:
+            db.session.delete(dash)
+            db.session.commit()

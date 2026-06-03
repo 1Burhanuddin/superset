@@ -2174,15 +2174,16 @@ class DashboardRestApi(CustomTagsOptimizationMixin, BaseSupersetModelRestApi):
                         type: string
             401:
               $ref: '#/components/responses/401'
-            404:
-              $ref: '#/components/responses/404'
             500:
               $ref: '#/components/responses/500'
         """
-        if not dashboard.embedded:
-            return self.response_404()
-        EmbeddedDashboardDAO.revoke_guest_tokens(dashboard)
-        db.session.commit()  # pylint: disable=consider-using-transaction
+        # When the dashboard has no embedded configuration there are no guest
+        # tokens to revoke. Mirror ``delete_embedded`` and treat this as an
+        # idempotent no-op (200) rather than a 404 so cleanup/retry flows that
+        # call revoke unconditionally succeed.
+        if dashboard.embedded:
+            EmbeddedDashboardDAO.revoke_guest_tokens(dashboard)
+            db.session.commit()  # pylint: disable=consider-using-transaction
         return self.response(200, message="OK")
 
     @expose("/<id_or_slug>/copy/", methods=("POST",))
