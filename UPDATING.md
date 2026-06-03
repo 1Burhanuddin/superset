@@ -34,6 +34,10 @@ The embedded dashboard page now validates the origin of incoming `postMessage` e
 
 Enforcement only applies when the Allowed Domains list is non-empty. If the list is empty (the default), any origin is accepted, so there is no behavior change for embeds that did not configure Allowed Domains.
 
+### Per-dashboard guest token revocation
+
+Embedded dashboards can now revoke their outstanding guest tokens without affecting other dashboards or rotating the global `GUEST_TOKEN_JWT_SECRET`. `POST /api/v1/dashboard/<id_or_slug>/embedded/revoke` stamps `embedded_dashboards.guest_token_revoked_before` (added by a migration); guest tokens for that dashboard whose `iat` predates the timestamp are then rejected. Tokens issued afterwards are unaffected, and dashboards that were never revoked (NULL) behave exactly as before.
+
 ### Dataset import validates catalog against the target connection
 
 Importing a dataset now validates the `catalog` field against the target database connection. When the connection has multi-catalog disabled (`allow_multi_catalog` off) and the dataset's catalog is not the connection's default catalog, the import fails instead of silently persisting the non-default catalog. This matches the validation already enforced on the dataset update path and prevents imported datasets from querying an unintended database.
